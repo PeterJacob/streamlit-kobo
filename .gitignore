@@ -5,11 +5,13 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Generated files
 tts_output/
 dist/
 build/
+logs/
 
 # macOS
 .DS_Store

@@ -34,29 +34,42 @@ def main():
     port = find_free_port()
     app_dir = os.path.dirname(os.path.abspath(__file__))
 
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "streamlit",
-            "run",
-            os.path.join(app_dir, "main.py"),
-            f"--server.port={port}",
-            "--server.headless=true",
-            "--global.developmentMode=false",
-        ],
-        cwd=app_dir,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    log_dir = os.path.join(app_dir, "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_handle = open(
+        os.path.join(log_dir, "streamlit.log"), "a", encoding="utf-8"
     )
 
+    try:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "streamlit",
+                "run",
+                os.path.join(app_dir, "main.py"),
+                f"--server.port={port}",
+                "--server.headless=true",
+                "--global.developmentMode=false",
+            ],
+            cwd=app_dir,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+        )
+    except Exception:
+        log_handle.close()
+        raise
+
     def cleanup():
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        finally:
+            log_handle.close()
 
     atexit.register(cleanup)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

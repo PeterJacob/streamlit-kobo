@@ -7,22 +7,22 @@ import deepl
 import streamlit as st
 from elevenlabs.client import ElevenLabs
 
-from anki_export import AnkiConnectError, export_to_anki
+from anki_export import AnkiConnectError
+from export_service import DateSaveError, export_and_save_date
+from kobo_date import (
+    KoboDateError,
+    is_valid_datetime,
+    save_kobo_date,
+    validate_kobo_date,
+)
+
+KOBO_DATE_PATH = Path("kobo_date.txt")
 
 
 def get_default_start_datetime() -> str:
     """Return the default start datetime string from kobo_date.txt."""
-    with open("kobo_date.txt", "r") as text_file:
+    with open(KOBO_DATE_PATH, "r", encoding="utf-8") as text_file:
         return text_file.read().strip()
-
-
-def is_valid_datetime(s: str) -> bool:
-    """Check if a string is a valid ISO datetime."""
-    try:
-        datetime.fromisoformat(s)
-        return True
-    except ValueError:
-        return False
 
 
 def clean_text(text: str) -> str:
@@ -35,7 +35,7 @@ def clean_text(text: str) -> str:
     return cleaned
 
 
-def get_kobo_highlights(start_datetime: str) -> tuple[list[str], str]:
+def get_kobo_highlights(start_datetime: str) -> tuple[list[str], str | None]:
     """Retrieve highlighted sentences from Kobo since start_datetime.
 
     Returns a tuple of (highlights, max_date).
@@ -106,11 +106,50 @@ def generate_tts(sentences: list[str], voice_id: str, output_dir: Path) -> list[
     return paths
 
 
+def finish_export(export_date: str) -> None:
+    """Clear exported cards and advance the Kobo highlight high-water mark."""
+    for key in list(st.session_state.keys()):
+        if key.startswith(("sel_", "sent_", "trans_", "translate_")):
+            del st.session_state[key]
+    st.session_state.sentences = None
+    st.session_state._pending_start_datetime = export_date
+    st.session_state.max_date = None
+    st.session_state.pending_date_save = None
+    st.session_state.pending_date_save_error = None
+
+
 st.title("Kobo → Anki Flashcards")
 
 if st.session_state.get("export_success"):
     st.success(st.session_state.export_success)
     st.session_state.export_success = None
+
+pending_date_save = st.session_state.get("pending_date_save")
+has_pending_date_save = pending_date_save is not None
+
+if has_pending_date_save:
+    pending_error = st.session_state.get("pending_date_save_error")
+    warning = (
+        "The previous Anki export succeeded, but kobo_date.txt could not be "
+        "updated. Retry the timestamp save before loading or exporting again."
+    )
+    if pending_error:
+        warning += f" Last error: {pending_error}"
+    st.warning(warning)
+
+    if st.button("Retry timestamp save"):
+        try:
+            pending_date = validate_kobo_date(pending_date_save)
+            save_kobo_date(pending_date, KOBO_DATE_PATH)
+        except (KoboDateError, OSError) as e:
+            st.session_state.pending_date_save_error = f"{type(e).__name__}: {e}"
+            st.error(f"Could not save kobo_date.txt: {e}")
+        else:
+            st.session_state.export_success = (
+                "kobo_date.txt was updated. The earlier Anki export was not repeated."
+            )
+            finish_export(pending_date)
+            st.rerun()
 
 if "sentences" not in st.session_state:
     st.session_state.sentences = None
@@ -124,10 +163,14 @@ if "start_datetime_input" not in st.session_state:
 
 start_datetime = st.text_input("Highlights since", key="start_datetime_input")
 
-if not is_valid_datetime(start_datetime):
+start_datetime_is_valid = is_valid_datetime(start_datetime)
+if not start_datetime_is_valid:
     st.error("Invalid datetime format. Use ISO format, e.g. 2026-02-09T21:03:31.000")
 
-if st.button("Load Kobo Highlights", disabled=not is_valid_datetime(start_datetime)):
+if st.button(
+    "Load Kobo Highlights",
+    disabled=not start_datetime_is_valid or has_pending_date_save,
+):
     highlights, max_date = get_kobo_highlights(start_datetime)
     if not highlights:
         st.warning("No new highlights found since that date.")
@@ -182,7 +225,16 @@ if st.session_state.sentences is not None:
     selected_label = st.selectbox("TTS Voice", options=voice_options)
     selected_voice = selected_label.removeprefix("★ ")
 
-    if st.button("TTS and export to Anki"):
+    if st.button("TTS and export to Anki", disabled=has_pending_date_save):
+        try:
+            export_date = validate_kobo_date(st.session_state.get("max_date"))
+        except KoboDateError:
+            st.error(
+                "No valid Kobo highlight date is available. "
+                "Reload the highlights before exporting."
+            )
+            st.stop()
+
         selected_items = [s for s in st.session_state.sentences if s["selected"]]
         sentences_to_speak = [s["sentence"] for s in selected_items]
         voice_id = voices[selected_voice]
@@ -197,18 +249,20 @@ if st.session_state.sentences is not None:
             for item, audio_path in zip(selected_items, audio_paths)
         ]
         try:
-            export_to_anki(flashcards)
-            with open("kobo_date.txt", "w") as text_file:
-                text_file.write(st.session_state.max_date)
+            export_and_save_date(flashcards, export_date, KOBO_DATE_PATH)
+        except AnkiConnectError as e:
+            st.error(f"Anki export failed: {e}")
+        except KoboDateError as e:
+            st.error(f"Kobo date validation failed: {e}")
+        except DateSaveError as e:
+            st.session_state.pending_date_save = e.export_date
+            st.session_state.pending_date_save_error = (
+                f"{type(e.cause).__name__}: {e.cause}"
+            )
+            st.rerun()
+        else:
             st.session_state.export_success = (
                 f"Generated {len(audio_paths)} audio files and exported to Anki."
             )
-            for key in list(st.session_state.keys()):
-                if key.startswith(("sel_", "sent_", "trans_", "translate_")):
-                    del st.session_state[key]
-            st.session_state.sentences = None
-            st.session_state._pending_start_datetime = st.session_state.max_date
-            st.session_state.max_date = None
+            finish_export(export_date)
             st.rerun()
-        except AnkiConnectError as e:
-            st.error(f"Anki export failed: {e}")
