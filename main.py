@@ -55,6 +55,8 @@ def get_kobo_highlights(start_datetime: str) -> tuple[list[str], str]:
     lines = res.fetchall()
     con.close()
 
+    if not lines:
+        return [], None
     max_date = str(lines[0][1])
     return [clean_text(text) for text, _ in lines], max_date
 
@@ -91,7 +93,7 @@ def generate_tts(sentences: list[str], voice_id: str, output_dir: Path) -> list[
         audio = client.text_to_speech.convert(
             text=sentence,
             voice_id=voice_id,
-            model_id="eleven_multilingual_v2",
+            model_id="eleven_v4_turbo",
             output_format="mp3_44100_128",
         )
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -126,14 +128,18 @@ if not is_valid_datetime(start_datetime):
     st.error("Invalid datetime format. Use ISO format, e.g. 2026-02-09T21:03:31.000")
 
 if st.button("Load Kobo Highlights", disabled=not is_valid_datetime(start_datetime)):
-    highlights, st.session_state.max_date = get_kobo_highlights(start_datetime)
-    translations = translate_sentences(highlights, "NL")
-    st.session_state.sentences = [
-        {"sentence": h, "translation": t, "selected": True}
-        for h, t in zip(highlights, translations)
-    ]
-    for i, t in enumerate(translations):
-        st.session_state[f"trans_{i}"] = t
+    highlights, max_date = get_kobo_highlights(start_datetime)
+    if not highlights:
+        st.warning("No new highlights found since that date.")
+    else:
+        st.session_state.max_date = max_date
+        translations = translate_sentences(highlights, "NL")
+        st.session_state.sentences = [
+            {"sentence": h, "translation": t, "selected": True}
+            for h, t in zip(highlights, translations)
+        ]
+        for i, t in enumerate(translations):
+            st.session_state[f"trans_{i}"] = t
 
 if st.session_state.sentences is not None:
     for i, item in enumerate(st.session_state.sentences):
